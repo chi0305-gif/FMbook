@@ -255,7 +255,7 @@ details.tips q{color:var(--hostA)}
         <span class="sp"></span>
         <button type="button" class="btn small" id="editBtn">編輯</button>
         <button type="button" class="btn small" id="copyBtn">複製全文</button>
-        <button type="button" class="btn small" id="dlBtn" hidden>下載 .txt</button>
+        <button type="button" class="btn small" id="dlBtn" hidden>下載 Word</button>
         <button type="button" class="btn small" id="ttsBtn" hidden>▶ 試聽</button>
         <button type="button" class="btn small" id="stopBtn" hidden>■ 停止</button>
       </div>
@@ -280,6 +280,7 @@ details.tips q{color:var(--hostA)}
   </div>
 </div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -616,12 +617,49 @@ ${editing ? $("editor").value : script}`;
 
   // ---------- Download & listen (optional capabilities) ----------
   let dl = null, tts = null;
+  // Build a real .docx (Word) file from the script, laid out like the students' own scripts.
+  const xe = (t) => String(t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  const wr = (t, o = {}) => `<w:r><w:rPr>${o.b ? "<w:b/>" : ""}${o.i ? "<w:i/>" : ""}${o.color ? `<w:color w:val="${o.color}"/>` : ""}${o.sz ? `<w:sz w:val="${o.sz}"/><w:szCs w:val="${o.sz}"/>` : ""}</w:rPr><w:t xml:space="preserve">${xe(t)}</w:t></w:r>`;
+  const para = (runs, o = {}) => `<w:p><w:pPr><w:spacing w:before="${o.before || 0}" w:after="${o.after == null ? 60 : o.after}"/>${o.center ? '<w:jc w:val="center"/>' : ""}</w:pPr>${runs}</w:p>`;
+  async function buildDocx(){
+    if(typeof JSZip === "undefined") throw {code:"no_zip"};
+    const {A,B} = hosts();
+    const station = $("station").value.trim() || "廣播講稿";
+    const colorOf = (who) => who === A ? "1E8FD8" : who === B ? "F07F0C" : who === "合" ? "8B5CF6" : "6F6884";
+    let body = para(wr(station, {b:true, sz:36}), {center:true, after:120})
+             + para(wr(`主持人：${A}、${B}`, {color:"6F6884"}), {center:true, after:240});
+    parse(editing ? $("editor").value : script).forEach(p => {
+      if(p.t === "sec") body += para(wr("*" + p.text, {b:true, sz:28}), {before:240, after:120});
+      else if(p.t === "cue") body += para(wr(p.text, {i:true, color:"D6336C"}));
+      else if(p.t === "ln") body += para(wr(p.who + "：", {b:true, color:colorOf(p.who)}) + wr(p.text));
+      else body += para(wr(p.text, {color:"6F6884"}));
+    });
+    const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const zip = new JSZip();
+    zip.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>`);
+    zip.file("_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`);
+    zip.file("word/_rels/document.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`);
+    zip.file("word/styles.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Microsoft JhengHei" w:hAnsi="Microsoft JhengHei" w:eastAsia="微軟正黑體" w:cs="Microsoft JhengHei"/><w:sz w:val="24"/><w:szCs w:val="24"/><w:lang w:val="en-US" w:eastAsia="zh-TW"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:line="360" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`);
+    zip.file("word/document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${W}"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>`);
+    return zip.generateAsync({type:"blob", mimeType:"application/vnd.openxmlformats-officedocument.wordprocessingml.document"});
+  }
   $("dlBtn").onclick = async () => {
+    const st = $("outStatus"); st.className = "status";
     try{
-      const name = ($("station").value.trim() || "廣播講稿") + "_講稿.txt";
-      await dl.save({filename:name, data:"﻿" + plain().replace(/\n/g,"\r\n")});
-      $("outStatus").className = "status"; $("outStatus").textContent = "已下載。";
-    }catch(e){ if(e && e.code === "unavailable") $("dlBtn").hidden = true; }
+      const blob = await buildDocx();
+      const name = ($("station").value.trim() || "廣播講稿") + "_講稿.docx";
+      if(dl){ await dl.save({filename:name, data:blob}); }
+      else { // opened as a plain file in the browser
+        const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name;
+        document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      }
+      st.textContent = "已下載 Word 檔。";
+    }catch(e){
+      if(e && e.code === "unavailable"){ $("dlBtn").hidden = true; return; }
+      if(e && e.code === "cancelled") return;
+      st.className = "status err";
+      st.textContent = e && e.code === "no_zip" ? "Word 下載元件沒有載入，請確認網路後重新整理頁面。" : "下載沒有完成，請再試一次。";
+    }
   };
   $("ttsBtn").onclick = () => {
     const {A,B} = hosts();
@@ -652,6 +690,7 @@ ${editing ? $("editor").value : script}`;
     }).catch(()=>{});
   } else {
     showFallback();
+    $("dlBtn").hidden = false; // plain browser: download through a normal link
   }
 })();
 </script>
